@@ -1,5 +1,6 @@
 import json
 import os
+import uuid
 from datetime import datetime
 from config import Config
 
@@ -9,16 +10,20 @@ ROOMS_FILE = os.path.join(BASE_DIR, 'rooms.json')
 
 users_db = {}
 rooms_db = {}
+online_players = {}
 next_user_id = 1
 next_room_id = 1
+guest_counter = 0
 
 def load_data():
-    global users_db, rooms_db, next_user_id, next_room_id
+    global users_db, rooms_db, online_players, next_user_id, next_room_id, guest_counter
     
     users_db = {}
     rooms_db = {}
+    online_players = {}
     next_user_id = 1
     next_room_id = 1
+    guest_counter = 0
     
     if os.path.exists(USERS_FILE):
         try:
@@ -37,28 +42,106 @@ def load_data():
             with open(ROOMS_FILE, 'r', encoding='utf-8') as f:
                 content = f.read().strip()
                 if content:
-                    loaded_rooms = json.loads(content)
-                    rooms_db = {}
-                    for room_id, room in loaded_rooms.items():
-                        rooms_db[room_id] = room
-                        rooms_db[room_id]['players'] = []
+                    rooms_db = json.loads(content)
                 if rooms_db:
                     next_room_id = max(int(rid) for rid in rooms_db.keys()) + 1
+            for room_id in rooms_db.keys():
+                online_players[room_id] = []
         except (json.JSONDecodeError, ValueError) as e:
             print(f"[Warning] Failed to load rooms.json: {e}, starting with empty database")
             rooms_db = {}
+    
+    print(f"[Models] Loaded {len(users_db)} users, {len(rooms_db)} rooms")
 
 def save_data():
     with open(USERS_FILE, 'w', encoding='utf-8') as f:
         json.dump(users_db, f, ensure_ascii=False, indent=2)
     
-    rooms_to_save = {}
-    for room_id, room in rooms_db.items():
-        save_room = room.copy()
-        save_room['players'] = []
-        rooms_to_save[room_id] = save_room
     with open(ROOMS_FILE, 'w', encoding='utf-8') as f:
-        json.dump(rooms_to_save, f, ensure_ascii=False, indent=2)
+        json.dump(rooms_db, f, ensure_ascii=False, indent=2)
+    
+    print(f"[Models] Saved {len(users_db)} users, {len(rooms_db)} rooms")
+
+def generate_guest_id():
+    global guest_counter
+    guest_counter += 1
+    return f"guest_{guest_counter}_{uuid.uuid4().hex[:8]}"
+
+def get_room_with_players(room_id):
+    room = rooms_db.get(str(room_id))
+    if not room:
+        return None
+    
+    room_copy = room.copy()
+    room_copy['players'] = online_players.get(str(room_id), [])
+    return room_copy
+
+def get_all_rooms_with_players():
+    result = []
+    for room_id, room in rooms_db.items():
+        room_copy = room.copy()
+        room_copy['players'] = online_players.get(room_id, [])
+        result.append(room_copy)
+    return result
+
+def add_player_to_room(room_id, user_id, display_name=None, is_guest=False):
+    room_id = str(room_id)
+    user_id = str(user_id)
+    
+    if room_id not in rooms_db:
+        return False, '房间不存在', None
+    
+    if room_id not in online_players:
+        online_players[room_id] = []
+    
+    players = online_players[room_id]
+    
+    if len(players) >= Config.MAX_PLAYERS_PER_ROOM:
+        return False, '房间已满', None
+    
+    for player in players:
+        if player['id'] == user_id:
+            return True, '已在房间中', player
+    
+    if display_name is None:
+        user_data = users_db.get(user_id)
+        if user_data:
+            display_name = user_data['username']
+        else:
+            display_name = f"用户{user_id}"
+    
+    player_info = {
+        'id': user_id,
+        'username': display_name,
+        'isGuest': is_guest
+    }
+    players.append(player_info)
+    online_players[room_id] = players
+    
+    print(f"[Models] Player {display_name} ({'guest' if is_guest else 'user'}) joined room {room_id}, players: {len(players)}")
+    return True, '加入成功', player_info
+
+def remove_player_from_room(room_id, user_id):
+    room_id = str(room_id)
+    user_id = str(user_id)
+    
+    if room_id not in online_players:
+        return True
+    
+    player_info = None
+    for p in online_players[room_id]:
+        if p['id'] == user_id:
+            player_info = p
+            break
+    
+    online_players[room_id] = [p for p in online_players[room_id] if p['id'] != user_id]
+    
+    if player_info:
+        print(f"[Models] Player {player_info.get('username', user_id)} left room {room_id}, players: {len(online_players[room_id])}")
+    return True
+
+def get_room_players(room_id):
+    return online_players.get(str(room_id), [])
 
 class User:
     def __init__(self, id, username, password):
@@ -118,7 +201,6 @@ class Room:
         self.pixelSize = pixel_size
         self.creatorId = creator_id
         self.status = 'waiting'
-        self.players = []
         self.pixels = []
         self.created_at = datetime.now().isoformat()
         
@@ -138,55 +220,9 @@ class Room:
             'pixelSize': self.pixelSize,
             'creatorId': self.creatorId,
             'status': self.status,
-            'players': self.players,
             'pixels': self.pixels,
             'created_at': self.created_at
         }
-    
-    def add_player(self, user_data):
-        if len(self.players) >= Config.MAX_PLAYERS_PER_ROOM:
-            return False
-        
-        for player in self.players:
-            if player['id'] == user_data['id']:
-                return True
-        
-        self.players.append({
-            'id': user_data['id'],
-            'username': user_data['username']
-        })
-        
-        if len(self.players) > 0:
-            self.status = 'playing'
-        
-        save_data()
-        return True
-    
-    def remove_player(self, user_id):
-        self.players = [p for p in self.players if p['id'] != str(user_id)]
-        
-        if len(self.players) == 0:
-            self.status = 'waiting'
-        
-        save_data()
-        return True
-    
-    def update_pixel(self, index, color, shape):
-        if 0 <= index < len(self.pixels):
-            self.pixels[index] = {
-                'color': color,
-                'shape': shape
-            }
-            save_data()
-            return True
-        return False
-    
-    def update_pixels(self, pixels):
-        if len(pixels) == len(self.pixels):
-            self.pixels = pixels
-            save_data()
-            return True
-        return False
     
     @staticmethod
     def create(name, width, height, pixel_size, creator_id):
@@ -197,23 +233,28 @@ class Room:
         
         room = Room(next_room_id, name, width, height, pixel_size, creator_id)
         rooms_db[room.id] = room.to_dict()
-        rooms_db[room.id]['players'] = []
+        online_players[room.id] = []
         next_room_id += 1
         save_data()
+        
+        print(f"[Models] Created room {room.id}: {name}, {width}x{height}")
         return room
     
     @staticmethod
     def get_by_id(room_id):
-        return rooms_db.get(str(room_id))
+        return get_room_with_players(room_id)
     
     @staticmethod
     def get_all():
-        return [rooms_db[rid] for rid in rooms_db]
+        return get_all_rooms_with_players()
     
     @staticmethod
     def delete(room_id):
-        if str(room_id) in rooms_db:
-            del rooms_db[str(room_id)]
+        room_id = str(room_id)
+        if room_id in rooms_db:
+            del rooms_db[room_id]
+            if room_id in online_players:
+                del online_players[room_id]
             save_data()
             return True
         return False

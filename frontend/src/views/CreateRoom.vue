@@ -187,7 +187,12 @@ export default {
         })
         
         if (response.data.room) {
-          this.$router.push(`/room/${response.data.room.id}`)
+          const roomId = response.data.room.id
+          await axios.post(`/api/rooms/${roomId}/join`, {
+            userId: this.user.id,
+            displayName: this.user.username
+          })
+          this.$router.push(`/room/${roomId}`)
         }
       } catch (err) {
         alert(err.response?.data?.message || '创建房间失败')

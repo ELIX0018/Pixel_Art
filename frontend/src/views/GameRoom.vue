@@ -152,7 +152,21 @@ export default {
     }
   },
   async mounted() {
-    this.currentUser = JSON.parse(localStorage.getItem('user'))
+    const registeredUser = localStorage.getItem('user')
+    const guestUser = localStorage.getItem('guestUser')
+    
+    if (registeredUser) {
+      this.currentUser = JSON.parse(registeredUser)
+    } else if (guestUser) {
+      this.currentUser = JSON.parse(guestUser)
+    }
+    
+    if (!this.currentUser) {
+      alert('请先加入房间')
+      this.$router.push('/rooms')
+      return
+    }
+    
     await this.loadRoom()
     this.initPlayerColors()
     this.initCanvas()

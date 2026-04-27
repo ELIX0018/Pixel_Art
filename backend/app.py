@@ -2,13 +2,16 @@ from flask import Flask, request, jsonify
 from flask_cors import CORS
 from flask_socketio import SocketIO, emit, join_room, leave_room
 from config import Config
-from models import User, Room, save_data
+from models import User, Room, save_data, rooms_db
+from models import add_player_to_room, remove_player_from_room, get_room_players, get_room_with_players, generate_guest_id
 import json
 
 app = Flask(__name__)
 app.config.from_object(Config)
 CORS(app, resources={r"/api/*": {"origins": "*"}})
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode=Config.SOCKETIO_ASYNC_MODE)
+
+print(f"[App] Starting with async_mode: {Config.SOCKETIO_ASYNC_MODE}")
 
 @app.route('/api/register', methods=['POST'])
 def register():
@@ -64,9 +67,12 @@ def get_rooms():
             'height': room['height'],
             'pixelSize': room['pixelSize'],
             'creatorId': room['creatorId'],
-            'status': room['status'],
+            'status': 'playing' if len(room.get('players', [])) > 0 else 'waiting',
             'players': room.get('players', [])
         })
+    print(f"[API] Get rooms: {len(rooms_list)} rooms")
+    for r in rooms_list:
+        print(f"  - Room {r['id']}: {r['name']}, players: {len(r['players'])}")
     return jsonify(rooms_list), 200
 
 @app.route('/api/rooms', methods=['POST'])
@@ -78,31 +84,18 @@ def create_room():
     pixel_size = data.get('pixelSize', 16)
     creator_id = data.get('creatorId')
     
-    if not creator_id:
-        return jsonify({'message': '需要用户ID'}), 400
-    
     width = max(4, min(128, width))
     height = max(4, min(128, height))
     pixel_size = max(8, min(32, pixel_size))
     
-    user_data = User.get_by_id(creator_id)
-    if not user_data:
-        return jsonify({'message': '用户不存在'}), 404
-    
-    room = Room.create(name, width, height, pixel_size, creator_id)
+    room = Room.create(name, width, height, pixel_size, creator_id or 'system')
     if not room:
         return jsonify({'message': '房间数量已达上限'}), 503
     
     room_dict = room.to_dict()
-    socketio.emit('room_created', {
-        'id': room_dict['id'],
-        'name': room_dict['name'],
-        'width': room_dict['width'],
-        'height': room_dict['height'],
-        'pixelSize': room_dict['pixelSize'],
-        'status': 'waiting',
-        'players': []
-    })
+    room_dict['players'] = []
+    
+    print(f"[API] Created room: {room_dict['id']} - {room_dict['name']}")
     
     return jsonify({
         'message': '房间创建成功',
@@ -115,51 +108,62 @@ def get_room(room_id):
     if not room:
         return jsonify({'message': '房间不存在'}), 404
     
+    players = get_room_players(room_id)
+    room['players'] = players
+    room['status'] = 'playing' if len(players) > 0 else 'waiting'
+    
+    print(f"[API] Get room {room_id}: players={len(players)}")
     return jsonify(room), 200
 
 @app.route('/api/rooms/<room_id>/join', methods=['POST'])
 def join_room_api(room_id):
     data = request.get_json()
     user_id = data.get('userId')
+    display_name = data.get('displayName')
+    
+    is_guest = False
     
     if not user_id:
-        return jsonify({'message': '需要用户ID'}), 400
+        user_id = generate_guest_id()
+        is_guest = True
+        print(f"[API] Guest user joining: {user_id}, displayName: {display_name}")
+    else:
+        user_data = User.get_by_id(user_id)
+        if not user_data and not display_name:
+            return jsonify({'message': '用户不存在'}), 404
+        print(f"[API] Registered user joining: {user_id}, displayName: {display_name}")
     
     room = Room.get_by_id(room_id)
     if not room:
         return jsonify({'message': '房间不存在'}), 404
     
-    user_data = User.get_by_id(user_id)
-    if not user_data:
-        return jsonify({'message': '用户不存在'}), 404
+    if not display_name:
+        user_data = User.get_by_id(user_id)
+        if user_data:
+            display_name = user_data['username']
+        else:
+            display_name = f"访客{user_id[-4:]}"
     
-    players = room.get('players', [])
+    success, message, player_info = add_player_to_room(room_id, user_id, display_name, is_guest)
     
-    if len(players) >= Config.MAX_PLAYERS_PER_ROOM:
-        return jsonify({'message': '房间已满'}), 403
+    if not success and message == '房间已满':
+        return jsonify({'message': message}), 403
     
-    for player in players:
-        if player['id'] == str(user_id):
-            return jsonify({
-                'success': True,
-                'message': '已在房间中'
-            }), 200
+    players = get_room_players(room_id)
     
-    player_info = {'id': str(user_data['id']), 'username': user_data['username']}
-    players.append(player_info)
-    room['players'] = players
-    room['status'] = 'playing'
+    print(f"[API] Player {display_name} joined room {room_id}, total players: {len(players)}")
     
-    save_data()
-    
-    socketio.emit('user_joined', {
-        'roomId': room_id,
-        'player': player_info
-    }, room=room_id)
+    if player_info:
+        socketio.emit('user_joined', {
+            'roomId': room_id,
+            'player': player_info
+        }, room=room_id)
     
     return jsonify({
         'success': True,
-        'message': '加入房间成功'
+        'message': message,
+        'player': player_info,
+        'players': players
     }), 200
 
 @app.route('/api/rooms/<room_id>/leave', methods=['POST'])
@@ -174,13 +178,10 @@ def leave_room_api(room_id):
     if not room:
         return jsonify({'message': '房间不存在'}), 404
     
-    players = room.get('players', [])
-    room['players'] = [p for p in players if p['id'] != str(user_id)]
+    remove_player_from_room(room_id, user_id)
     
-    if len(room['players']) == 0:
-        room['status'] = 'waiting'
-    
-    save_data()
+    players = get_room_players(room_id)
+    print(f"[API] Player {user_id} left room {room_id}, remaining players: {len(players)}")
     
     socketio.emit('user_left', {
         'roomId': room_id,
@@ -200,11 +201,13 @@ def sync_room(room_id):
     if pixels is None:
         return jsonify({'message': '需要像素数据'}), 400
     
-    room = Room.get_by_id(room_id)
-    if not room:
+    room_id = str(room_id)
+    if room_id not in rooms_db:
         return jsonify({'message': '房间不存在'}), 404
     
+    room = rooms_db[room_id]
     current_pixels = room.get('pixels', [])
+    
     if len(pixels) == len(current_pixels):
         room['pixels'] = pixels
         save_data()
@@ -223,7 +226,7 @@ def sync_room(room_id):
 
 @socketio.on('connect')
 def handle_connect():
-    print('Client connected:', request.sid)
+    print(f"[SocketIO] Client connected: {request.sid}")
 
 @socketio.on('join')
 def on_join(data):
@@ -232,13 +235,15 @@ def on_join(data):
     
     if room_id and user_id:
         join_room(room_id)
-        print(f'User {user_id} joined room {room_id}')
+        print(f"[SocketIO] User {user_id} joined Socket.IO room {room_id}")
         
-        room = Room.get_by_id(room_id)
+        room = get_room_with_players(room_id)
         if room:
+            players = room.get('players', [])
+            print(f"[SocketIO] Sending sync to {request.sid}: {len(players)} players, {len(room.get('pixels', []))} pixels")
             emit('sync', {
                 'pixels': room.get('pixels', []),
-                'players': room.get('players', [])
+                'players': players
             }, room=request.sid)
 
 @socketio.on('leave')
@@ -248,7 +253,7 @@ def on_leave(data):
     
     if room_id and user_id:
         leave_room(room_id)
-        print(f'User {user_id} left room {room_id}')
+        print(f"[SocketIO] User {user_id} left Socket.IO room {room_id}")
 
 @socketio.on('pixel_update')
 def on_pixel_update(data):
@@ -257,8 +262,9 @@ def on_pixel_update(data):
     pixel = data.get('pixel')
     
     if room_id is not None and pixel_index is not None and pixel:
-        room = Room.get_by_id(room_id)
-        if room:
+        room_id = str(room_id)
+        if room_id in rooms_db:
+            room = rooms_db[room_id]
             pixels = room.get('pixels', [])
             if 0 <= pixel_index < len(pixels):
                 pixels[pixel_index] = {
@@ -268,6 +274,8 @@ def on_pixel_update(data):
                 room['pixels'] = pixels
                 save_data()
                 
+                print(f"[SocketIO] Pixel {pixel_index} updated in room {room_id} by {request.sid}")
+                
                 emit('pixel_update', {
                     'pixelIndex': pixel_index,
                     'pixel': pixel
@@ -275,10 +283,15 @@ def on_pixel_update(data):
 
 @socketio.on('disconnect')
 def handle_disconnect():
-    print('Client disconnected:', request.sid)
+    print(f"[SocketIO] Client disconnected: {request.sid}")
 
 if __name__ == '__main__':
-    print('Starting Pixel Art Server...')
-    print(f'HTTP server on http://localhost:5000')
-    print(f'WebSocket server on ws://localhost:5000')
+    print('=' * 50)
+    print('  Pixel Art Multiplayer Server')
+    print('=' * 50)
+    print(f'Python version: {__import__("sys").version}')
+    print(f'Async mode: {Config.SOCKETIO_ASYNC_MODE}')
+    print(f'HTTP server: http://localhost:5000')
+    print(f'WebSocket: ws://localhost:5000')
+    print('=' * 50)
     socketio.run(app, host='0.0.0.0', port=5000, debug=True)

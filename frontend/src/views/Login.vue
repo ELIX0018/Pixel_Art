@@ -39,6 +39,14 @@
       </form>
 
       <p v-if="error" class="error">{{ error }}</p>
+      
+      <div class="divider">
+        <span>或者</span>
+      </div>
+      
+      <button @click="browseAsGuest" class="guest-btn">
+        以访客身份浏览
+      </button>
     </div>
   </div>
 </template>
@@ -71,6 +79,11 @@ export default {
       } catch (err) {
         this.error = err.response?.data?.message || '操作失败'
       }
+    },
+    browseAsGuest() {
+      localStorage.removeItem('user')
+      localStorage.removeItem('guestUser')
+      this.$router.push('/rooms')
     }
   }
 }
@@ -172,5 +185,43 @@ export default {
   text-align: center;
   margin-top: 20px;
   font-size: 14px;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  margin: 25px 0;
+  color: #999;
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #e0e0e0;
+}
+
+.divider span {
+  padding: 0 15px;
+  font-size: 14px;
+}
+
+.guest-btn {
+  width: 100%;
+  padding: 14px;
+  background: #fff;
+  color: #667eea;
+  border: 2px solid #667eea;
+  border-radius: 8px;
+  font-size: 16px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.guest-btn:hover {
+  background: #f0f4ff;
+  transform: translateY(-2px);
+  box-shadow: 0 5px 20px rgba(102, 126, 234, 0.2);
 }
 </style>

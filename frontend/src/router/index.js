@@ -15,7 +15,7 @@ const routes = [
     path: '/rooms',
     name: 'RoomList',
     component: RoomList,
-    meta: { requiresAuth: true }
+    meta: { requiresAuth: false }
   },
   {
     path: '/create-room',
@@ -27,7 +27,7 @@ const routes = [
     path: '/room/:id',
     name: 'GameRoom',
     component: GameRoom,
-    meta: { requiresAuth: true }
+    meta: { requiresAuth: false }
   }
 ]
 
@@ -38,6 +38,7 @@ const router = createRouter({
 
 router.beforeEach((to, from, next) => {
   const isAuthenticated = localStorage.getItem('user')
+  
   if (to.meta.requiresAuth && !isAuthenticated) {
     next('/')
   } else {
