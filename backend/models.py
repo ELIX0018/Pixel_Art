@@ -3,8 +3,9 @@ import os
 from datetime import datetime
 from config import Config
 
-USERS_FILE = 'users.json'
-ROOMS_FILE = 'rooms.json'
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+USERS_FILE = os.path.join(BASE_DIR, 'users.json')
+ROOMS_FILE = os.path.join(BASE_DIR, 'rooms.json')
 
 users_db = {}
 rooms_db = {}
@@ -14,21 +15,38 @@ next_room_id = 1
 def load_data():
     global users_db, rooms_db, next_user_id, next_room_id
     
+    users_db = {}
+    rooms_db = {}
+    next_user_id = 1
+    next_room_id = 1
+    
     if os.path.exists(USERS_FILE):
-        with open(USERS_FILE, 'r', encoding='utf-8') as f:
-            users_db = json.load(f)
-        if users_db:
-            next_user_id = max(int(uid) for uid in users_db.keys()) + 1
+        try:
+            with open(USERS_FILE, 'r', encoding='utf-8') as f:
+                content = f.read().strip()
+                if content:
+                    users_db = json.loads(content)
+                if users_db:
+                    next_user_id = max(int(uid) for uid in users_db.keys()) + 1
+        except (json.JSONDecodeError, ValueError) as e:
+            print(f"[Warning] Failed to load users.json: {e}, starting with empty database")
+            users_db = {}
     
     if os.path.exists(ROOMS_FILE):
-        with open(ROOMS_FILE, 'r', encoding='utf-8') as f:
-            loaded_rooms = json.load(f)
+        try:
+            with open(ROOMS_FILE, 'r', encoding='utf-8') as f:
+                content = f.read().strip()
+                if content:
+                    loaded_rooms = json.loads(content)
+                    rooms_db = {}
+                    for room_id, room in loaded_rooms.items():
+                        rooms_db[room_id] = room
+                        rooms_db[room_id]['players'] = []
+                if rooms_db:
+                    next_room_id = max(int(rid) for rid in rooms_db.keys()) + 1
+        except (json.JSONDecodeError, ValueError) as e:
+            print(f"[Warning] Failed to load rooms.json: {e}, starting with empty database")
             rooms_db = {}
-            for room_id, room in loaded_rooms.items():
-                rooms_db[room_id] = room
-                rooms_db[room_id]['players'] = []
-        if rooms_db:
-            next_room_id = max(int(rid) for rid in rooms_db.keys()) + 1
 
 def save_data():
     with open(USERS_FILE, 'w', encoding='utf-8') as f:

@@ -2,7 +2,7 @@ from flask import Flask, request, jsonify
 from flask_cors import CORS
 from flask_socketio import SocketIO, emit, join_room, leave_room
 from config import Config
-from models import User, Room
+from models import User, Room, save_data
 import json
 
 app = Flask(__name__)
@@ -133,14 +133,25 @@ def join_room_api(room_id):
     if not user_data:
         return jsonify({'message': '用户不存在'}), 404
     
-    room_obj = Room.__new__(Room)
-    room_obj.__dict__.update(room)
-    room_obj.players = room.get('players', [])
+    players = room.get('players', [])
     
-    if not room_obj.add_player(user_data):
+    if len(players) >= Config.MAX_PLAYERS_PER_ROOM:
         return jsonify({'message': '房间已满'}), 403
     
-    player_info = {'id': user_data['id'], 'username': user_data['username']}
+    for player in players:
+        if player['id'] == str(user_id):
+            return jsonify({
+                'success': True,
+                'message': '已在房间中'
+            }), 200
+    
+    player_info = {'id': str(user_data['id']), 'username': user_data['username']}
+    players.append(player_info)
+    room['players'] = players
+    room['status'] = 'playing'
+    
+    save_data()
+    
     socketio.emit('user_joined', {
         'roomId': room_id,
         'player': player_info
@@ -163,14 +174,17 @@ def leave_room_api(room_id):
     if not room:
         return jsonify({'message': '房间不存在'}), 404
     
-    room_obj = Room.__new__(Room)
-    room_obj.__dict__.update(room)
-    room_obj.players = room.get('players', [])
-    room_obj.remove_player(user_id)
+    players = room.get('players', [])
+    room['players'] = [p for p in players if p['id'] != str(user_id)]
+    
+    if len(room['players']) == 0:
+        room['status'] = 'waiting'
+    
+    save_data()
     
     socketio.emit('user_left', {
         'roomId': room_id,
-        'userId': user_id
+        'userId': str(user_id)
     }, room=room_id)
     
     return jsonify({
@@ -190,11 +204,11 @@ def sync_room(room_id):
     if not room:
         return jsonify({'message': '房间不存在'}), 404
     
-    room_obj = Room.__new__(Room)
-    room_obj.__dict__.update(room)
-    room_obj.pixels = room.get('pixels', [])
-    
-    if room_obj.update_pixels(pixels):
+    current_pixels = room.get('pixels', [])
+    if len(pixels) == len(current_pixels):
+        room['pixels'] = pixels
+        save_data()
+        
         socketio.emit('sync', {
             'roomId': room_id,
             'pixels': pixels
@@ -245,16 +259,19 @@ def on_pixel_update(data):
     if room_id is not None and pixel_index is not None and pixel:
         room = Room.get_by_id(room_id)
         if room:
-            room_obj = Room.__new__(Room)
-            room_obj.__dict__.update(room)
-            room_obj.pixels = room.get('pixels', [])
-            
-            room_obj.update_pixel(pixel_index, pixel['color'], pixel['shape'])
-            
-            emit('pixel_update', {
-                'pixelIndex': pixel_index,
-                'pixel': pixel
-            }, room=room_id, skip_sid=request.sid)
+            pixels = room.get('pixels', [])
+            if 0 <= pixel_index < len(pixels):
+                pixels[pixel_index] = {
+                    'color': pixel['color'],
+                    'shape': pixel['shape']
+                }
+                room['pixels'] = pixels
+                save_data()
+                
+                emit('pixel_update', {
+                    'pixelIndex': pixel_index,
+                    'pixel': pixel
+                }, room=room_id, skip_sid=request.sid)
 
 @socketio.on('disconnect')
 def handle_disconnect():
